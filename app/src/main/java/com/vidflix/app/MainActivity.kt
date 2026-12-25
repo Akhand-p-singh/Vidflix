@@ -709,6 +709,7 @@ fun SettingsScreen() {
         SettingLabel("Playback")
         SwitchRow("Resume from last position", Prefs.resume) { Prefs.resume = it }
         SwitchRow("Background playback", Prefs.backgroundPlay) { Prefs.backgroundPlay = it }
+        SwitchRow("Hardware decoding", Prefs.hwDecoding) { Prefs.hwDecoding = it }
         SettingRow("Double-tap skip", "${Prefs.seekSeconds}s") {
             Prefs.seekSeconds = when (Prefs.seekSeconds) { 5 -> 10; 10 -> 15; 15 -> 30; else -> 5 }
         }
