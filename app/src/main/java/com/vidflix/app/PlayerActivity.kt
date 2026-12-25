@@ -58,6 +58,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var mp: MediaPlayer
     private var videoLayout: VLCVideoLayout? = null
     private var attached = false
+    private var viewReady = false
+    private var pendingPlay = false
     private var pfd: ParcelFileDescriptor? = null
     private var queue: List<MediaItem> = emptyList()
     private var index = 0
@@ -160,7 +162,7 @@ class PlayerActivity : ComponentActivity() {
         }
         current.value = item
         Prefs.lastPlayed = item.path
-        media.setHWDecoderEnabled(true, false)
+        media.setHWDecoderEnabled(Prefs.hwDecoding, false)
         val pos = if (Prefs.resume) Prefs.position(item.path) else 0L
         if (pos > 5000) media.addOption(":start-time=${pos / 1000}")
         if (!item.path.startsWith("/") && item.uri.scheme != "content") {
@@ -168,7 +170,7 @@ class PlayerActivity : ComponentActivity() {
         }
         mp.setMedia(media)
         media.release()
-        mp.play()
+        if (viewReady) mp.play() else pendingPlay = true
         try {
             oldPfd?.close()
         } catch (e: Exception) {
@@ -193,12 +195,20 @@ class PlayerActivity : ComponentActivity() {
         if (index > 0) start(index - 1) else mp.setTime(0)
     }
 
-    private fun attach() {
+        private fun attach() {
         val v = videoLayout ?: return
         if (!attached) {
             mp.attachViews(v, null, true, false)
             mp.setVideoScale(scaleTypes[scaleIdx.intValue])
             attached = true
+            viewReady = true
+            if (pendingPlay) {
+                pendingPlay = false
+                mp.play()
+            } else if (mp.isPlaying) {
+                // coming back from background: jump to a clean frame
+                mp.setTime(mp.time)
+            }
         }
     }
 
