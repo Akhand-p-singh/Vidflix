@@ -161,6 +161,12 @@ object Prefs {
             sp.edit().putBoolean("bg", v).apply(); bump()
         }
 
+    var hwDecoding: Boolean
+        get() = sp.getBoolean("hw", true)
+        set(v) {
+            sp.edit().putBoolean("hw", v).apply(); bump()
+        }
+
     var seekSeconds: Int
         get() = sp.getInt("seek", 10)
         set(v) {
