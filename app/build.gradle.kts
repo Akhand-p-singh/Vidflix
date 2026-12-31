@@ -15,6 +15,20 @@ android {
         versionCode = 1
         versionName = "1.0"
     }
+    signingConfigs {
+        create("vidflix") {
+            storeFile = rootProject.file("vidflix.keystore")
+            storePassword = "android"
+            keyAlias = "vidflix"
+            keyPassword = "android"
+            storeType = "pkcs12"
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("vidflix")
+        }
+    }
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
