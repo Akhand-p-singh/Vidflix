@@ -18,8 +18,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,7 +32,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
@@ -195,7 +198,7 @@ class PlayerActivity : ComponentActivity() {
         if (index > 0) start(index - 1) else mp.setTime(0)
     }
 
-        private fun attach() {
+    private fun attach() {
         val v = videoLayout ?: return
         if (!attached) {
             mp.attachViews(v, null, true, false)
@@ -300,6 +303,8 @@ class PlayerActivity : ComponentActivity() {
         var locked by remember { mutableStateOf(false) }
         var dragging by remember { mutableStateOf(false) }
         var dialog by remember { mutableStateOf("") }
+        var more by remember { mutableStateOf(false) }
+        var holding by remember { mutableStateOf(false) }
         var hint by remember { mutableStateOf("") }
         var speed by remember { mutableFloatStateOf(1f) }
         var pointA by remember { mutableLongStateOf(-1L) }
@@ -323,8 +328,8 @@ class PlayerActivity : ComponentActivity() {
                 delay(400)
             }
         }
-        LaunchedEffect(controls, playing, dialog) {
-            if (controls && playing && dialog.isEmpty()) {
+        LaunchedEffect(controls, playing, dialog, more) {
+            if (controls && playing && dialog.isEmpty() && !more) {
                 delay(4000)
                 controls = false
             }
@@ -354,9 +359,9 @@ class PlayerActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
-                        Modifier.size(180.dp).clip(RoundedCornerShape(28.dp)).background(Violet),
+                        Modifier.size(180.dp).clip(RoundedCornerShape(28.dp)).background(Card),
                         contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.MusicNote, null, tint = Color.White, modifier = Modifier.size(80.dp)) }
+                    ) { Icon(Icons.Default.MusicNote, null, tint = Accent, modifier = Modifier.size(80.dp)) }
                     Spacer(Modifier.height(16.dp))
                     Text(item.title, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(item.artist, color = Muted, fontSize = 13.sp)
@@ -368,6 +373,21 @@ class PlayerActivity : ComponentActivity() {
                     Modifier.fillMaxSize()
                         .pointerInput(locked) {
                             detectTapGestures(
+                                onPress = {
+                                    // runs on every touch; when the finger lifts, end the 2x hold
+                                    tryAwaitRelease()
+                                    if (holding) {
+                                        holding = false
+                                        mp.setRate(speed)
+                                    }
+                                },
+                                onLongPress = {
+                                    if (!locked && mp.isPlaying) {
+                                        holding = true
+                                        controls = false
+                                        mp.setRate(if (speed >= 2f) 4f else 2f)
+                                    }
+                                },
                                 onTap = { controls = !controls },
                                 onDoubleTap = { o ->
                                     if (!locked) {
@@ -396,6 +416,8 @@ class PlayerActivity : ComponentActivity() {
                                     },
                                     onDragCancel = { mode = 0 }
                                 ) { change, d ->
+                                    // ignore finger movement while the 2x hold is active
+                                    if (holding) return@detectDragGestures
                                     if (mode == 0) {
                                         if (abs(d.x) > abs(d.y)) {
                                             mode = 1
@@ -443,10 +465,24 @@ class PlayerActivity : ComponentActivity() {
                     )
                 }
 
+                if (holding) {
+                    Row(
+                        Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 16.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xCC000000))
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.FastForward, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (speed >= 2f) "4x" else "2x", color = Color.White, fontSize = 14.sp)
+                    }
+                }
+
                 if (controls && locked) {
                     IconButton(
                         onClick = { locked = false },
-                        modifier = Modifier.align(Alignment.CenterStart).padding(24.dp)
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(24.dp)
                             .clip(CircleShape).background(Color(0xAA000000))
                     ) { Icon(Icons.Default.LockOpen, "Unlock", tint = Color.White) }
                 }
@@ -463,7 +499,6 @@ class PlayerActivity : ComponentActivity() {
                             item?.title ?: "", color = Color.White, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { dialog = "sub" }) { Icon(Icons.Default.Subtitles, "Subtitles", tint = Color.White) }
                         IconButton(onClick = { enterPip() }) {
                             Icon(Icons.Default.PictureInPictureAlt, "Picture in picture", tint = Color.White)
                         }
@@ -479,13 +514,13 @@ class PlayerActivity : ComponentActivity() {
                             Icon(Icons.Default.Replay10, "Back 10 seconds", tint = Color.White, modifier = Modifier.size(32.dp))
                         }
                         Box(
-                            Modifier.size(64.dp).clip(CircleShape).background(Violet)
+                            Modifier.size(72.dp).clip(CircleShape).background(Color(0x55000000))
                                 .clickable { if (mp.isPlaying) mp.pause() else mp.play() },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                "Play or pause", tint = Color.White, modifier = Modifier.size(34.dp)
+                                "Play or pause", tint = Color.White, modifier = Modifier.size(52.dp)
                             )
                         }
                         IconButton(onClick = { mp.setTime(mp.time + 10_000) }) {
@@ -501,21 +536,28 @@ class PlayerActivity : ComponentActivity() {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(fmtTime(pos), color = Color.White, fontSize = 12.sp)
-                            Slider(
-                                value = if (len > 0) (pos.toFloat() / len).coerceIn(0f, 1f) else 0f,
-                                onValueChange = {
+                            SeekBar(
+                                fraction = if (len > 0) (pos.toFloat() / len).coerceIn(0f, 1f) else 0f,
+                                onSeek = { f ->
                                     dragging = true
-                                    pos = (it * len).toLong()
+                                    pos = (f * len).toLong()
                                 },
-                                onValueChangeFinished = {
-                                    mp.setTime(pos)
-                                    dragging = false
+                                onSeekEnd = {
+                                    if (dragging) {
+                                        mp.setTime(pos)
+                                        dragging = false
+                                    }
                                 },
-                                modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
+                                modifier = Modifier.weight(1f).padding(horizontal = 14.dp)
                             )
-                            Text(fmtTime(len), color = Color.White, fontSize = 12.sp)
+                            Text(fmtTime(len), color = Muted, fontSize = 12.sp)
                         }
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Opt(Icons.Default.Lock, "Lock") {
+                                locked = true
+                                controls = false
+                            }
+                            Spacer(Modifier.weight(1f))
                             Opt(Icons.Default.Subtitles, "Subtitles") { dialog = "sub" }
                             Opt(Icons.Default.Audiotrack, "Audio") { dialog = "audio" }
                             Opt(Icons.Default.Speed, "${speed}x") { dialog = "speed" }
@@ -524,41 +566,70 @@ class PlayerActivity : ComponentActivity() {
                                 mp.setVideoScale(scaleTypes[scaleIdx.intValue])
                                 hint = scaleNames[scaleIdx.intValue]
                             }
-                            Opt(Icons.Default.ScreenRotation, listOf("Auto", "Landscape", "Portrait")[orientation]) {
-                                orientation = (orientation + 1) % 3
-                                requestedOrientation = when (orientation) {
-                                    1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                    2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
-                                }
+                            Opt(Icons.Default.MoreHoriz, "More") { more = true }
+                        }
+                    }
+                }
+
+                if (more) {
+                    // tap outside the panel to close it
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(Unit) {
+                            detectTapGestures { more = false }
+                        }
+                    )
+                    Column(
+                        Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(280.dp)
+                            .background(Color(0xF2151515))
+                            .pointerInput(Unit) { detectTapGestures { } }
+                            .statusBarsPadding().navigationBarsPadding()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("More", color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                            IconButton(onClick = { more = false }) {
+                                Icon(Icons.Default.Close, "Close", tint = Color.White)
                             }
-                            Opt(Icons.Default.Lock, "Lock") {
-                                locked = true
-                                controls = false
+                        }
+                        MoreRow(
+                            Icons.Default.ScreenRotation, "Rotate screen",
+                            listOf("Auto", "Landscape", "Portrait")[orientation]
+                        ) {
+                            orientation = (orientation + 1) % 3
+                            requestedOrientation = when (orientation) {
+                                1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
                             }
-                            Opt(Icons.Default.Timer, if (sleepAt > 0) "Timer on" else "Timer") { dialog = "timer" }
-                            Opt(
-                                Icons.Default.Repeat,
-                                when {
-                                    pointA < 0 -> "A-B"
-                                    pointB < 0 -> "Set B"
-                                    else -> "A-B on"
+                        }
+                        MoreRow(Icons.Default.Timer, "Sleep timer", if (sleepAt > 0) "On" else "Off") {
+                            more = false
+                            dialog = "timer"
+                        }
+                        MoreRow(
+                            Icons.Default.Repeat, "A-B repeat",
+                            when {
+                                pointA < 0 -> "Off"
+                                pointB < 0 -> "Tap to set B"
+                                else -> "On"
+                            }
+                        ) {
+                            when {
+                                pointA < 0 -> {
+                                    pointA = mp.time
+                                    hint = "A set"
                                 }
-                            ) {
-                                when {
-                                    pointA < 0 -> {
-                                        pointA = mp.time
-                                        hint = "A set"
-                                    }
-                                    pointB < 0 -> {
-                                        pointB = mp.time
-                                        hint = "Repeating A-B"
-                                    }
-                                    else -> {
-                                        pointA = -1
-                                        pointB = -1
-                                        hint = "A-B off"
-                                    }
+                                pointB < 0 -> {
+                                    pointB = mp.time
+                                    hint = "Repeating A-B"
+                                }
+                                else -> {
+                                    pointA = -1
+                                    pointB = -1
+                                    hint = "A-B off"
                                 }
                             }
                         }
@@ -645,15 +716,68 @@ class PlayerActivity : ComponentActivity() {
     }
 }
 
+// Thin progress line with a small round handle. Tap or drag to seek.
+@Composable
+fun SeekBar(
+    fraction: Float,
+    onSeek: (Float) -> Unit,
+    onSeekEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val seek by rememberUpdatedState(onSeek)
+    val end by rememberUpdatedState(onSeekEnd)
+    Box(
+        modifier
+            .height(32.dp)
+            .pointerInput(Unit) {
+                detectTapGestures { o ->
+                    seek((o.x / size.width).coerceIn(0f, 1f))
+                    end()
+                }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragStart = { o -> seek((o.x / size.width).coerceIn(0f, 1f)) },
+                    onDragEnd = { end() },
+                    onDragCancel = { end() }
+                ) { change, _ ->
+                    seek((change.position.x / size.width).coerceIn(0f, 1f))
+                }
+            }
+            .drawBehind {
+                val y = size.height / 2f
+                val w = 3.dp.toPx()
+                val x = size.width * fraction.coerceIn(0f, 1f)
+                drawLine(Color(0x55FFFFFF), Offset(0f, y), Offset(size.width, y), w, StrokeCap.Round)
+                if (x > 0f) drawLine(Accent, Offset(0f, y), Offset(x, y), w, StrokeCap.Round)
+                drawCircle(Color.White, 6.dp.toPx(), Offset(x, y))
+            }
+    )
+}
+
 @Composable
 fun Opt(icon: ImageVector, label: String, onClick: () -> Unit) {
     Column(
         Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, label, tint = Color.White)
-        Text(label, color = Color.White, fontSize = 11.sp)
+        Text(label, color = Color.White, fontSize = 11.sp, maxLines = 1)
+    }
+}
+
+@Composable
+fun MoreRow(icon: ImageVector, title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(icon, null, tint = Color.White)
+        Spacer(Modifier.width(14.dp))
+        Text(title, color = Color.White, modifier = Modifier.weight(1f))
+        Text(value, color = Muted, fontSize = 13.sp)
     }
 }
 
