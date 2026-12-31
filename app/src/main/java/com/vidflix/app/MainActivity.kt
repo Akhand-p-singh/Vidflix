@@ -1,6 +1,7 @@
 package com.vidflix.app
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,6 +84,11 @@ fun hasMediaPermission(ctx: Context): Boolean = ctx.checkSelfPermission(
     else Manifest.permission.READ_EXTERNAL_STORAGE
 ) == PackageManager.PERMISSION_GRANTED
 
+// Android 10 and older need storage write access before the app can delete a file.
+fun needsWritePermission(ctx: Context): Boolean =
+    Build.VERSION.SDK_INT < 30 &&
+        ctx.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+
 @Composable
 fun App(resumeTick: Int) {
     val ctx = LocalContext.current
@@ -97,6 +104,9 @@ fun App(resumeTick: Int) {
     var tab by remember { mutableIntStateOf(0) }
     var screen by remember { mutableStateOf<Screen?>(null) }
     var actionItem by remember { mutableStateOf<MediaItem?>(null) }
+    var confirmDelete by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingVault by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(granted, reload, resumeTick) {
         if (granted) {
@@ -105,36 +115,81 @@ fun App(resumeTick: Int) {
         }
     }
 
+    // Result of Android's own "Allow Vidflix to delete this file?" popup (Android 11+).
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
-    ) { reload++ }
+    ) { res ->
+        val vault = pendingVault
+        if (res.resultCode == Activity.RESULT_OK) {
+            pendingPath?.let { Prefs.forget(it) }
+        } else if (vault != null) {
+            File(vault).delete()
+            ctx.toast("Move cancelled")
+        }
+        pendingPath = null
+        pendingVault = null
+        reload++
+    }
+
+    val writeLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { ok ->
+        ctx.toast(if (ok) "Access allowed. Please try again" else "Storage access is needed for this")
+    }
+
+    // Removes the original file. vaultPath is set when this is part of "Move to Private".
+    val removeOriginal: (MediaItem, String?) -> Unit = { item, vaultPath ->
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                pendingPath = item.path
+                pendingVault = vaultPath
+                val sender = MediaStore.createDeleteRequest(
+                    ctx.contentResolver, listOf(item.uri)
+                ).intentSender
+                deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+            } catch (e: Exception) {
+                pendingPath = null
+                pendingVault = null
+                ctx.toast(
+                    if (vaultPath != null) "Copied to Private, but the original could not be removed"
+                    else "Could not delete this file"
+                )
+            }
+        } else {
+            if (deleteLegacy(ctx, item)) {
+                Prefs.forget(item.path)
+                if (vaultPath == null) ctx.toast("Deleted")
+            } else {
+                ctx.toast(
+                    if (vaultPath != null) "Copied to Private, but the original could not be removed"
+                    else "Could not delete this file"
+                )
+            }
+            reload++
+        }
+    }
 
     val moveToPrivate: (MediaItem) -> Unit = { item ->
         if (!Prefs.hasPin()) {
             ctx.toast("Open Private from Home and create a PIN first")
+        } else if (needsWritePermission(ctx)) {
+            writeLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             scope.launch {
                 ctx.toast("Moving to Private…")
-                val ok = withContext(Dispatchers.IO) { PrivateVault.copyIn(ctx, item) }
-                if (!ok) {
+                val copy = withContext(Dispatchers.IO) { PrivateVault.copyIn(ctx, item) }
+                if (copy == null) {
                     ctx.toast("Could not move this file")
                 } else {
-                    try {
-                        if (Build.VERSION.SDK_INT >= 30) {
-                            val sender = MediaStore.createDeleteRequest(
-                                ctx.contentResolver, listOf(item.uri)
-                            ).intentSender
-                            deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
-                        } else {
-                            ctx.contentResolver.delete(item.uri, null, null)
-                            reload++
-                        }
-                    } catch (e: Exception) {
-                        ctx.toast("Copied to Private, but the original could not be removed")
-                    }
+                    removeOriginal(item, copy.path)
                 }
             }
         }
+    }
+
+    // Android 11+ shows its own confirmation, so the app only asks on older versions.
+    val askDelete: (MediaItem) -> Unit = { item ->
+        if (Build.VERSION.SDK_INT >= 30) removeOriginal(item, null) else confirmDelete = item
     }
 
     BackHandler(enabled = screen != null || tab != 0) {
@@ -202,8 +257,50 @@ fun App(resumeTick: Int) {
     }
 
     actionItem?.let { item ->
-        ItemActions(item, onDismiss = { actionItem = null }, onPrivate = moveToPrivate)
+        ItemActions(
+            item = item,
+            playlist = (screen as? Screen.Playlist)?.name,
+            onDismiss = { actionItem = null },
+            onPrivate = moveToPrivate,
+            onDelete = askDelete
+        )
     }
+
+    confirmDelete?.let { item ->
+        ConfirmDialog(
+            title = if (item.isAudio) "Delete this song?" else "Delete this video?",
+            text = "It will be removed from your phone for good. This cannot be undone.",
+            confirm = "Delete",
+            onConfirm = {
+                confirmDelete = null
+                if (needsWritePermission(ctx)) {
+                    writeLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    removeOriginal(item, null)
+                }
+            },
+            onDismiss = { confirmDelete = null }
+        )
+    }
+}
+
+@Composable
+fun ConfirmDialog(
+    title: String,
+    text: String,
+    confirm: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { Text(text) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(confirm, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -454,7 +551,7 @@ fun FoldersScreen(videos: List<MediaItem>, open: (Screen) -> Unit) {
                         Modifier.size(width = 48.dp, height = 40.dp).clip(RoundedCornerShape(10.dp))
                             .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center
-                    ) { Icon(Icons.Default.Folder, null, tint = Color.White) }
+                    ) { Icon(Icons.Default.Folder, null, tint = MaterialTheme.colorScheme.onPrimary) }
                     Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -475,6 +572,7 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
     var favTab by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
+    var del by remember { mutableStateOf<String?>(null) }
     val v = Prefs.version
     Column {
         Header("Playlists & favourites") {
@@ -500,7 +598,7 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
                             Modifier.size(52.dp).clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.primary),
                             contentAlignment = Alignment.Center
-                        ) { Icon(Icons.Default.PlaylistPlay, null, tint = Color.White) }
+                        ) { Icon(Icons.Default.PlaylistPlay, null, tint = MaterialTheme.colorScheme.onPrimary) }
                         Spacer(Modifier.width(14.dp))
                         Column(Modifier.weight(1f)) {
                             Text(n, fontWeight = FontWeight.Medium)
@@ -509,7 +607,7 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        IconButton(onClick = { Prefs.deletePlaylist(n) }) { Icon(Icons.Default.Delete, "Delete playlist") }
+                        IconButton(onClick = { del = n }) { Icon(Icons.Default.Delete, "Delete playlist") }
                     }
                 }
             }
@@ -527,6 +625,15 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
                 }) { Text("Create") }
             },
             dismissButton = { TextButton(onClick = { create = false }) { Text("Cancel") } }
+        )
+    }
+    del?.let { n ->
+        ConfirmDialog(
+            title = "Delete this playlist?",
+            text = "\"$n\" will be removed. The videos stay on your phone.",
+            confirm = "Delete",
+            onConfirm = { Prefs.deletePlaylist(n); del = null },
+            onDismiss = { del = null }
         )
     }
 }
@@ -614,7 +721,7 @@ fun PinPad(title: String, onDone: (String) -> Unit) {
                 Box(
                     Modifier.size(14.dp).clip(CircleShape).background(
                         if (i < pin.length) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                        else MaterialTheme.colorScheme.surfaceContainerHighest
                     )
                 )
             }
@@ -656,6 +763,7 @@ fun PrivateScreen(onBack: () -> Unit) {
     var unlocked by remember { mutableStateOf(false) }
     var first by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
+    var del by remember { mutableStateOf<MediaItem?>(null) }
     Column {
         Header("Private", onBack)
         if (!unlocked) {
@@ -690,7 +798,7 @@ fun PrivateScreen(onBack: () -> Unit) {
                                     tick++
                                 }
                             }) { Icon(Icons.Default.Restore, "Restore to gallery") }
-                            IconButton(onClick = { File(f.path).delete(); tick++ }) {
+                            IconButton(onClick = { del = f }) {
                                 Icon(Icons.Default.Delete, "Delete forever")
                             }
                         }
@@ -698,6 +806,19 @@ fun PrivateScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+    del?.let { f ->
+        ConfirmDialog(
+            title = "Delete this video?",
+            text = "\"${f.title}\" will be removed for good. This cannot be undone.",
+            confirm = "Delete",
+            onConfirm = {
+                File(f.path).delete()
+                del = null
+                tick++
+            },
+            onDismiss = { del = null }
+        )
     }
 }
 
@@ -759,19 +880,26 @@ fun SwitchRow(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
 }
 
 @Composable
-fun ActionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
+fun ActionRow(icon: ImageVector, label: String, danger: Boolean = false, onClick: () -> Unit) {
+    val color = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.primary)
+        Icon(icon, null, tint = color)
         Spacer(Modifier.width(14.dp))
-        Text(label)
+        if (danger) Text(label, color = color) else Text(label)
     }
 }
 
 @Composable
-fun ItemActions(item: MediaItem, onDismiss: () -> Unit, onPrivate: (MediaItem) -> Unit) {
+fun ItemActions(
+    item: MediaItem,
+    playlist: String?,
+    onDismiss: () -> Unit,
+    onPrivate: (MediaItem) -> Unit,
+    onDelete: (MediaItem) -> Unit
+) {
     val ctx = LocalContext.current
     var pick by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
@@ -787,6 +915,11 @@ fun ItemActions(item: MediaItem, onDismiss: () -> Unit, onPrivate: (MediaItem) -
                         Prefs.toggleFavourite(item.path); onDismiss()
                     }
                     ActionRow(Icons.Default.PlaylistAdd, "Add to playlist") { pick = true }
+                    if (playlist != null) {
+                        ActionRow(Icons.Default.RemoveCircleOutline, "Remove from this playlist") {
+                            Prefs.removeFromPlaylist(playlist, item.path); onDismiss()
+                        }
+                    }
                     if (!item.isAudio) {
                         ActionRow(Icons.Default.Lock, "Move to Private") { onDismiss(); onPrivate(item) }
                     }
@@ -801,6 +934,9 @@ fun ItemActions(item: MediaItem, onDismiss: () -> Unit, onPrivate: (MediaItem) -
                             ctx.toast("Could not share this file")
                         }
                         onDismiss()
+                    }
+                    ActionRow(Icons.Default.Delete, "Delete permanently", danger = true) {
+                        onDismiss(); onDelete(item)
                     }
                     Text(
                         "${fmtSize(item.size)} · ${item.path}", fontSize = 11.sp,
