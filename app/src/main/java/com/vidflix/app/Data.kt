@@ -63,6 +63,20 @@ fun playItems(ctx: Context, list: List<MediaItem>, index: Int) {
     ctx.startActivity(Intent(ctx, PlayerActivity::class.java))
 }
 
+// Used on Android 10 and older, where the app deletes the file itself.
+fun deleteLegacy(ctx: Context, item: MediaItem): Boolean {
+    try {
+        ctx.contentResolver.delete(item.uri, null, null)
+    } catch (e: Exception) {
+    }
+    val f = File(item.path)
+    try {
+        if (f.exists()) f.delete()
+    } catch (e: Exception) {
+    }
+    return !f.exists()
+}
+
 object MediaRepo {
     fun videos(ctx: Context): List<MediaItem> = query(ctx, false)
     fun music(ctx: Context): List<MediaItem> = query(ctx, true)
@@ -213,10 +227,14 @@ object Prefs {
         return m
     }
 
-    private fun savePlaylists(m: Map<String, List<String>>) {
+    private fun playlistsJson(m: Map<String, List<String>>): String {
         val o = JSONObject()
         m.forEach { (k, v) -> o.put(k, JSONArray(v)) }
-        sp.edit().putString("playlists", o.toString()).apply(); bump()
+        return o.toString()
+    }
+
+    private fun savePlaylists(m: Map<String, List<String>>) {
+        sp.edit().putString("playlists", playlistsJson(m)).apply(); bump()
     }
 
     fun createPlaylist(name: String) {
@@ -231,10 +249,31 @@ object Prefs {
         savePlaylists(m)
     }
 
+    fun removeFromPlaylist(name: String, path: String) {
+        val m = playlists().toMutableMap()
+        val list = m[name] ?: return
+        m[name] = list.filter { it != path }
+        savePlaylists(m)
+    }
+
     fun deletePlaylist(name: String) {
         val m = playlists().toMutableMap()
         m.remove(name)
         savePlaylists(m)
+    }
+
+    // Called after a file is deleted or moved to Private, so nothing points at it any more.
+    fun forget(path: String) {
+        val favs = favourites().toMutableSet()
+        favs.remove(path)
+        val pl = LinkedHashMap<String, List<String>>()
+        playlists().forEach { (k, v) -> pl[k] = v.filter { it != path } }
+        sp.edit()
+            .putStringSet("favs", favs)
+            .putString("playlists", playlistsJson(pl))
+            .remove("pos_$path")
+            .apply()
+        bump()
     }
 
     fun recentStreams(): List<String> = try {
@@ -278,12 +317,35 @@ object PrivateVault {
             )
         } ?: emptyList()
 
-    fun copyIn(ctx: Context, item: MediaItem): Boolean = try {
-        val dest = File(dir(ctx), item.title)
-        File(item.path).inputStream().use { i -> dest.outputStream().use { o -> i.copyTo(o) } }
-        dest.length() > 0
-    } catch (e: Exception) {
-        false
+    // If a file with this name is already in the vault, use "name (1).ext", "name (2).ext"…
+    private fun uniqueFile(dir: File, name: String): File {
+        var f = File(dir, name)
+        if (!f.exists()) return f
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "")
+        var n = 1
+        while (f.exists()) {
+            f = File(dir, if (ext.isEmpty()) "$base ($n)" else "$base ($n).$ext")
+            n++
+        }
+        return f
+    }
+
+    // Returns the copy inside the vault, or null if copying failed.
+    fun copyIn(ctx: Context, item: MediaItem): File? {
+        val dest = uniqueFile(dir(ctx), item.title)
+        return try {
+            File(item.path).inputStream().use { i -> dest.outputStream().use { o -> i.copyTo(o) } }
+            if (dest.length() > 0) {
+                dest
+            } else {
+                dest.delete()
+                null
+            }
+        } catch (e: Exception) {
+            dest.delete()
+            null
+        }
     }
 
     fun restore(ctx: Context, file: File): Boolean {
