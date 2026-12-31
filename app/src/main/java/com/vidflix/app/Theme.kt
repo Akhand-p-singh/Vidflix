@@ -7,62 +7,66 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-val Violet = Color(0xFF8B3DFF)
-val Lilac = Color(0xFFB57BFF)
-val Magenta = Color(0xFFE04DFF)
-val Night = Color(0xFF120A24)
-val Card = Color(0xFF1E1338)
-val CardHigh = Color(0xFF2A1E48)
-val Muted = Color(0xFFA49BB8)
+val Accent = Color(0xFFFF8A00)
+val Night = Color(0xFF0F0F0F)
+val Card = Color(0xFF1C1C1C)
+val CardHigh = Color(0xFF2A2A2A)
+val Muted = Color(0xFFA3A3A3)
 
 private val DarkColors = darkColorScheme(
-    primary = Violet,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF3A1F7A),
-    onPrimaryContainer = Color(0xFFF5F2FF),
-    secondary = Lilac,
-    onSecondary = Night,
-    secondaryContainer = Color(0xFF3A1F7A),
-    onSecondaryContainer = Color(0xFFF5F2FF),
-    tertiary = Magenta,
+    primary = Accent,
+    onPrimary = Color(0xFF1A0F00),
+    primaryContainer = Color(0xFF3A2606),
+    onPrimaryContainer = Color(0xFFFFDDB3),
+    secondary = Color(0xFFFFB55C),
+    onSecondary = Color(0xFF1A0F00),
+    secondaryContainer = Color(0xFF3A2606),
+    onSecondaryContainer = Accent,
+    tertiary = Color(0xFFFF5A4F),
+    onTertiary = Color.White,
+    error = Color(0xFFFF6B63),
+    onError = Color(0xFF1A0000),
     background = Night,
-    onBackground = Color(0xFFF5F2FF),
+    onBackground = Color(0xFFF1F1F1),
     surface = Night,
-    onSurface = Color(0xFFF5F2FF),
+    onSurface = Color(0xFFF1F1F1),
     surfaceVariant = Card,
     onSurfaceVariant = Muted,
     surfaceContainerLowest = Night,
-    surfaceContainerLow = Card,
-    surfaceContainer = Card,
-    surfaceContainerHigh = CardHigh,
+    surfaceContainerLow = Color(0xFF161616),
+    surfaceContainer = Color(0xFF161616),
+    surfaceContainerHigh = Color(0xFF212121),
     surfaceContainerHighest = CardHigh,
-    outline = Color(0xFF5A4A80),
+    outline = Color(0xFF4A4A4A),
     outlineVariant = CardHigh
 )
 
 private val LightColors = lightColorScheme(
-    primary = Color(0xFF7B2FF7),
+    primary = Color(0xFFE07000),
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFEDE3FF),
-    onPrimaryContainer = Color(0xFF2A1450),
-    secondary = Violet,
+    primaryContainer = Color(0xFFFFE3C2),
+    onPrimaryContainer = Color(0xFF3A1E00),
+    secondary = Color(0xFFE07000),
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFEDE3FF),
-    onSecondaryContainer = Color(0xFF2A1450),
-    tertiary = Color(0xFFC026D3),
-    background = Color(0xFFF6F3FC),
-    onBackground = Color(0xFF1A1030),
-    surface = Color(0xFFF6F3FC),
-    onSurface = Color(0xFF1A1030),
+    secondaryContainer = Color(0xFFFFE3C2),
+    onSecondaryContainer = Color(0xFF8A4500),
+    tertiary = Color(0xFFD93025),
+    onTertiary = Color.White,
+    error = Color(0xFFD93025),
+    onError = Color.White,
+    background = Color(0xFFF7F7F7),
+    onBackground = Color(0xFF161616),
+    surface = Color(0xFFF7F7F7),
+    onSurface = Color(0xFF161616),
     surfaceVariant = Color.White,
-    onSurfaceVariant = Color(0xFF6E6488),
+    onSurfaceVariant = Color(0xFF6B6B6B),
     surfaceContainerLowest = Color.White,
     surfaceContainerLow = Color.White,
     surfaceContainer = Color.White,
-    surfaceContainerHigh = Color(0xFFEFE9FA),
-    surfaceContainerHighest = Color(0xFFE6DFF3),
-    outline = Color(0xFFB9AED3),
-    outlineVariant = Color(0xFFE6DFF3)
+    surfaceContainerHigh = Color(0xFFEFEFEF),
+    surfaceContainerHighest = Color(0xFFE4E4E4),
+    outline = Color(0xFFBDBDBD),
+    outlineVariant = Color(0xFFE4E4E4)
 )
 
 @Composable
