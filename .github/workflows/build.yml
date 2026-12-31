@@ -4,6 +4,9 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -13,6 +16,18 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+      - name: Create signing key (first run only)
+        run: |
+          if [ ! -f vidflix.keystore ]; then
+            keytool -genkeypair -keystore vidflix.keystore -storetype pkcs12 \
+              -storepass android -keypass android -alias vidflix \
+              -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Vidflix"
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add vidflix.keystore
+            git commit -m "Add permanent signing key"
+            git push
+          fi
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.14.3"
