@@ -181,6 +181,13 @@ object Prefs {
             sp.edit().putBoolean("hw", v).apply(); bump()
         }
 
+    // 0 = default, 1 = OpenSL ES, 2 = AAudio
+    var audioOut: Int
+        get() = sp.getInt("aout", 0)
+        set(v) {
+            sp.edit().putInt("aout", v).apply(); bump()
+        }
+
     var seekSeconds: Int
         get() = sp.getInt("seek", 10)
         set(v) {
@@ -262,17 +269,22 @@ object Prefs {
         savePlaylists(m)
     }
 
-    // Called after a file is deleted or moved to Private, so nothing points at it any more.
     fun forget(path: String) {
-        val favs = favourites().toMutableSet()
-        favs.remove(path)
+        forgetAll(listOf(path))
+    }
+
+    // Called after files are deleted or moved to Private, so nothing points at them any more.
+    fun forgetAll(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        val gone = paths.toSet()
+        val favs = favourites().filter { it !in gone }.toMutableSet()
         val pl = LinkedHashMap<String, List<String>>()
-        playlists().forEach { (k, v) -> pl[k] = v.filter { it != path } }
-        sp.edit()
-            .putStringSet("favs", favs)
-            .putString("playlists", playlistsJson(pl))
-            .remove("pos_$path")
-            .apply()
+        playlists().forEach { (k, v) -> pl[k] = v.filter { it !in gone } }
+        val e = sp.edit()
+        e.putStringSet("favs", favs)
+        e.putString("playlists", playlistsJson(pl))
+        gone.forEach { e.remove("pos_$it") }
+        e.apply()
         bump()
     }
 
