@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -99,6 +100,11 @@ class PlayerActivity : ComponentActivity() {
             "--audio-time-stretch",
             "--freetype-rel-fontsize=${Prefs.subSize}"
         )
+        // Settings > Audio output. "Default" adds nothing and lets the engine choose.
+        when (Prefs.audioOut) {
+            1 -> options.add("--aout=opensles")
+            2 -> options.add("--aout=aaudio")
+        }
         libVlc = LibVLC(this, options)
         mp = MediaPlayer(libVlc)
         mp.setEventListener { event ->
@@ -552,12 +558,27 @@ class PlayerActivity : ComponentActivity() {
                             )
                             Text(fmtTime(len), color = Muted, fontSize = 12.sp)
                         }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        // Every option sits at the bottom right. On a narrow (upright) screen
+                        // the row scrolls sideways and starts from its right end.
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .horizontalScroll(rememberScrollState(), reverseScrolling = true),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Opt(Icons.Default.Lock, "Lock") {
                                 locked = true
                                 controls = false
                             }
-                            Spacer(Modifier.weight(1f))
+                            Opt(Icons.Default.ScreenRotation, "Rotate") {
+                                orientation = (orientation + 1) % 3
+                                requestedOrientation = when (orientation) {
+                                    1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                                    else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
+                                }
+                                hint = "Rotation: " + listOf("Auto", "Landscape", "Portrait")[orientation]
+                            }
                             Opt(Icons.Default.Subtitles, "Subtitles") { dialog = "sub" }
                             Opt(Icons.Default.Audiotrack, "Audio") { dialog = "audio" }
                             Opt(Icons.Default.Speed, "${speed}x") { dialog = "speed" }
@@ -592,17 +613,6 @@ class PlayerActivity : ComponentActivity() {
                             Text("More", color = Color.White, fontSize = 16.sp, modifier = Modifier.weight(1f))
                             IconButton(onClick = { more = false }) {
                                 Icon(Icons.Default.Close, "Close", tint = Color.White)
-                            }
-                        }
-                        MoreRow(
-                            Icons.Default.ScreenRotation, "Rotate screen",
-                            listOf("Auto", "Landscape", "Portrait")[orientation]
-                        ) {
-                            orientation = (orientation + 1) % 3
-                            requestedOrientation = when (orientation) {
-                                1 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                                else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
                             }
                         }
                         MoreRow(Icons.Default.Timer, "Sleep timer", if (sleepAt > 0) "On" else "Off") {
