@@ -16,9 +16,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -68,8 +71,30 @@ sealed interface Screen {
     data object Stream : Screen
     data object Private : Screen
     data object Music : Screen
-    data class Folder(val name: String) : Screen
+    data class Folder(val dir: String, val name: String) : Screen
     data class Playlist(val name: String) : Screen
+}
+
+// Full path of the folder a file sits in. Two folders with the same name stay separate.
+val MediaItem.dir: String get() = path.substringBeforeLast('/')
+
+// Which items are ticked in multi-select mode.
+class Selection {
+    var paths by mutableStateOf(emptySet<String>())
+    var shown: List<MediaItem> = emptyList()
+    val active: Boolean get() = paths.isNotEmpty()
+
+    fun toggle(m: MediaItem) {
+        paths = if (m.path in paths) paths - m.path else paths + m.path
+    }
+
+    fun selectAll() {
+        paths = shown.map { it.path }.toSet()
+    }
+
+    fun clear() {
+        if (paths.isNotEmpty()) paths = emptySet()
+    }
 }
 
 fun mediaPermissions(): Array<String> =
@@ -104,9 +129,11 @@ fun App(resumeTick: Int) {
     var tab by remember { mutableIntStateOf(0) }
     var screen by remember { mutableStateOf<Screen?>(null) }
     var actionItem by remember { mutableStateOf<MediaItem?>(null) }
-    var confirmDelete by remember { mutableStateOf<MediaItem?>(null) }
-    var pendingPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirmList by remember { mutableStateOf<List<MediaItem>?>(null) }
+    var pendingPaths by rememberSaveable { mutableStateOf("") }
     var pendingVault by rememberSaveable { mutableStateOf<String?>(null) }
+    val sel = remember { Selection() }
+    val byPath = remember(videos, music) { (videos + music).associateBy { it.path } }
 
     LaunchedEffect(granted, reload, resumeTick) {
         if (granted) {
@@ -115,19 +142,23 @@ fun App(resumeTick: Int) {
         }
     }
 
-    // Result of Android's own "Allow Vidflix to delete this file?" popup (Android 11+).
+    // leaving a screen ends multi-select
+    LaunchedEffect(screen, tab) { sel.clear() }
+
+    // Result of Android's own "Allow Vidflix to delete?" popup (Android 11+).
     val deleteLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartIntentSenderForResult()
     ) { res ->
         val vault = pendingVault
         if (res.resultCode == Activity.RESULT_OK) {
-            pendingPath?.let { Prefs.forget(it) }
+            Prefs.forgetAll(pendingPaths.split("\n").filter { it.isNotEmpty() })
         } else if (vault != null) {
             File(vault).delete()
             ctx.toast("Move cancelled")
         }
-        pendingPath = null
+        pendingPaths = ""
         pendingVault = null
+        sel.clear()
         reload++
     }
 
@@ -137,35 +168,39 @@ fun App(resumeTick: Int) {
         ctx.toast(if (ok) "Access allowed. Please try again" else "Storage access is needed for this")
     }
 
-    // Removes the original file. vaultPath is set when this is part of "Move to Private".
-    val removeOriginal: (MediaItem, String?) -> Unit = { item, vaultPath ->
+    // Removes the original files. vaultPath is set when this is part of "Move to Private".
+    val removeOriginals: (List<MediaItem>, String?) -> Unit = { list, vaultPath ->
         if (Build.VERSION.SDK_INT >= 30) {
             try {
-                pendingPath = item.path
+                pendingPaths = list.joinToString("\n") { it.path }
                 pendingVault = vaultPath
                 val sender = MediaStore.createDeleteRequest(
-                    ctx.contentResolver, listOf(item.uri)
+                    ctx.contentResolver, list.map { it.uri }
                 ).intentSender
                 deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
             } catch (e: Exception) {
-                pendingPath = null
+                pendingPaths = ""
                 pendingVault = null
                 ctx.toast(
                     if (vaultPath != null) "Copied to Private, but the original could not be removed"
-                    else "Could not delete this file"
+                    else "Could not delete"
                 )
             }
         } else {
-            if (deleteLegacy(ctx, item)) {
-                Prefs.forget(item.path)
-                if (vaultPath == null) ctx.toast("Deleted")
-            } else {
-                ctx.toast(
-                    if (vaultPath != null) "Copied to Private, but the original could not be removed"
-                    else "Could not delete this file"
-                )
+            scope.launch {
+                val done = withContext(Dispatchers.IO) { list.filter { deleteLegacy(ctx, it) } }
+                Prefs.forgetAll(done.map { it.path })
+                if (vaultPath != null) {
+                    if (done.isEmpty()) ctx.toast("Copied to Private, but the original could not be removed")
+                } else {
+                    ctx.toast(
+                        if (done.size == list.size) "Deleted"
+                        else "Deleted ${done.size} of ${list.size}"
+                    )
+                }
+                sel.clear()
+                reload++
             }
-            reload++
         }
     }
 
@@ -181,19 +216,21 @@ fun App(resumeTick: Int) {
                 if (copy == null) {
                     ctx.toast("Could not move this file")
                 } else {
-                    removeOriginal(item, copy.path)
+                    removeOriginals(listOf(item), copy.path)
                 }
             }
         }
     }
 
     // Android 11+ shows its own confirmation, so the app only asks on older versions.
-    val askDelete: (MediaItem) -> Unit = { item ->
-        if (Build.VERSION.SDK_INT >= 30) removeOriginal(item, null) else confirmDelete = item
+    val askDelete: (List<MediaItem>) -> Unit = { list ->
+        if (list.isNotEmpty()) {
+            if (Build.VERSION.SDK_INT >= 30) removeOriginals(list, null) else confirmList = list
+        }
     }
 
-    BackHandler(enabled = screen != null || tab != 0) {
-        if (screen != null) screen = null else tab = 0
+    BackHandler(enabled = sel.active || screen != null || tab != 0) {
+        if (sel.active) sel.clear() else if (screen != null) screen = null else tab = 0
     }
 
     val tabs = listOf(
@@ -224,34 +261,42 @@ fun App(resumeTick: Int) {
             val onMenu: (MediaItem) -> Unit = { actionItem = it }
             val open: (Screen) -> Unit = { screen = it }
             val back: () -> Unit = { screen = null }
-            val byPath = remember(videos, music) { (videos + music).associateBy { it.path } }
 
             if (!granted) {
                 PermissionScreen { permLauncher.launch(mediaPermissions()) }
             } else when (val s = screen) {
                 null -> when (tab) {
                     0 -> HomeScreen(videos, open, onMenu)
-                    1 -> VideosScreen(videos, open, onMenu)
-                    2 -> PlaylistsScreen(byPath, open, onMenu)
-                    3 -> FoldersScreen(videos, open)
+                    1 -> VideosScreen(videos, open, onMenu, sel)
+                    2 -> PlaylistsScreen(byPath, open, onMenu, sel)
+                    3 -> FoldersScreen(videos, open, askDelete)
                     else -> SettingsScreen()
                 }
-                Screen.Search -> SearchScreen(videos + music, back, onMenu)
+                Screen.Search -> SearchScreen(videos + music, back, onMenu, sel)
                 Screen.Stream -> StreamScreen(back)
                 Screen.Private -> PrivateScreen(back)
                 Screen.Music -> Column {
                     Header("Music", back)
-                    MediaList(music, onMenu)
+                    MediaList(music, onMenu, sel)
                 }
                 is Screen.Folder -> Column {
                     Header(s.name, back)
-                    MediaList(videos.filter { it.folder == s.name }, onMenu)
+                    MediaList(videos.filter { it.dir == s.dir }, onMenu, sel)
                 }
                 is Screen.Playlist -> Column {
                     val v = Prefs.version
                     Header(s.name, back)
-                    MediaList(Prefs.playlists()[s.name].orEmpty().mapNotNull { byPath[it] }, onMenu)
+                    MediaList(Prefs.playlists()[s.name].orEmpty().mapNotNull { byPath[it] }, onMenu, sel)
                 }
+            }
+
+            if (granted && sel.active) {
+                SelectionBar(
+                    count = sel.paths.size,
+                    onClose = { sel.clear() },
+                    onSelectAll = { sel.selectAll() },
+                    onDelete = { askDelete(sel.paths.mapNotNull { byPath[it] }) }
+                )
             }
         }
     }
@@ -262,25 +307,51 @@ fun App(resumeTick: Int) {
             playlist = (screen as? Screen.Playlist)?.name,
             onDismiss = { actionItem = null },
             onPrivate = moveToPrivate,
-            onDelete = askDelete
+            onDelete = { askDelete(listOf(it)) }
         )
     }
 
-    confirmDelete?.let { item ->
+    confirmList?.let { list ->
+        val one = list.size == 1
         ConfirmDialog(
-            title = if (item.isAudio) "Delete this song?" else "Delete this video?",
-            text = "It will be removed from your phone for good. This cannot be undone.",
+            title = when {
+                !one -> "Delete ${list.size} items?"
+                list[0].isAudio -> "Delete this song?"
+                else -> "Delete this video?"
+            },
+            text = if (one) "It will be removed from your phone for good. This cannot be undone."
+            else "They will be removed from your phone for good. This cannot be undone.",
             confirm = "Delete",
             onConfirm = {
-                confirmDelete = null
+                confirmList = null
                 if (needsWritePermission(ctx)) {
                     writeLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
                 } else {
-                    removeOriginal(item, null)
+                    removeOriginals(list, null)
                 }
             },
-            onDismiss = { confirmDelete = null }
+            onDismiss = { confirmList = null }
         )
+    }
+}
+
+@Composable
+fun SelectionBar(count: Int, onClose: () -> Unit, onSelectAll: () -> Unit, onDelete: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(onClick = onClose) { Icon(Icons.Default.Close, "Cancel selection") }
+        Text(
+            "$count selected", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+            maxLines = 1, modifier = Modifier.weight(1f)
+        )
+        IconButton(onClick = onSelectAll) { Icon(Icons.Default.DoneAll, "Select all") }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, "Delete selected", tint = MaterialTheme.colorScheme.error)
+        }
     }
 }
 
@@ -374,13 +445,40 @@ fun Thumb(item: MediaItem, modifier: Modifier = Modifier) {
     }
 }
 
+// checked = null means normal mode; true/false shows a tick circle for multi-select.
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun MediaRow(item: MediaItem, onClick: () -> Unit, trailing: @Composable () -> Unit = {}) {
+fun MediaRow(
+    item: MediaItem,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
+    checked: Boolean? = null,
+    trailing: @Composable () -> Unit = {}
+) {
     val v = Prefs.version
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 16.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (checked != null) {
+            Box(
+                Modifier.size(22.dp).clip(CircleShape).then(
+                    if (checked) Modifier.background(MaterialTheme.colorScheme.primary)
+                    else Modifier.border(1.5.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (checked) {
+                    Icon(
+                        Icons.Default.Check, null,
+                        tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
         Thumb(item, Modifier.size(width = 92.dp, height = 54.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
@@ -399,16 +497,28 @@ fun MediaRow(item: MediaItem, onClick: () -> Unit, trailing: @Composable () -> U
     }
 }
 
+// Long-press a row to start selecting; while selecting, a tap ticks or unticks.
 @Composable
-fun MediaList(items: List<MediaItem>, onMenu: (MediaItem) -> Unit) {
+fun MediaList(items: List<MediaItem>, onMenu: (MediaItem) -> Unit, sel: Selection? = null) {
     val ctx = LocalContext.current
+    if (sel != null) SideEffect { sel.shown = items }
+    val selecting = sel != null && sel.active
     if (items.isEmpty()) {
         Empty("Nothing here yet")
     } else {
         LazyColumn(Modifier.fillMaxSize()) {
             itemsIndexed(items) { i, m ->
-                MediaRow(m, onClick = { playItems(ctx, items, i) }) {
-                    IconButton(onClick = { onMenu(m) }) { Icon(Icons.Default.MoreVert, "More") }
+                MediaRow(
+                    m,
+                    onClick = {
+                        if (sel != null && sel.active) sel.toggle(m) else playItems(ctx, items, i)
+                    },
+                    onLongClick = if (sel != null) ({ sel.toggle(m) }) else null,
+                    checked = if (sel != null && selecting) m.path in sel.paths else null
+                ) {
+                    if (!selecting) {
+                        IconButton(onClick = { onMenu(m) }) { Icon(Icons.Default.MoreVert, "More") }
+                    }
                 }
             }
         }
@@ -511,7 +621,7 @@ fun Tile(icon: ImageVector, label: String, modifier: Modifier = Modifier, onClic
 }
 
 @Composable
-fun VideosScreen(videos: List<MediaItem>, open: (Screen) -> Unit, onMenu: (MediaItem) -> Unit) {
+fun VideosScreen(videos: List<MediaItem>, open: (Screen) -> Unit, onMenu: (MediaItem) -> Unit, sel: Selection) {
     var sort by remember { mutableIntStateOf(0) }
     val sorted = remember(videos, sort) {
         when (sort) {
@@ -530,21 +640,26 @@ fun VideosScreen(videos: List<MediaItem>, open: (Screen) -> Unit, onMenu: (Media
                 ctx.toast("Sorted by " + listOf("date", "name", "size", "length")[sort])
             }) { Icon(Icons.Default.Sort, "Sort") }
         }
-        MediaList(sorted, onMenu)
+        MediaList(sorted, onMenu, sel)
     }
 }
 
 @Composable
-fun FoldersScreen(videos: List<MediaItem>, open: (Screen) -> Unit) {
-    val folders = remember(videos) { videos.groupBy { it.folder }.toList().sortedBy { it.first.lowercase() } }
+fun FoldersScreen(videos: List<MediaItem>, open: (Screen) -> Unit, onDelete: (List<MediaItem>) -> Unit) {
+    val ctx = LocalContext.current
+    val folders = remember(videos) {
+        videos.groupBy { it.dir }.toList().sortedBy { it.second.first().folder.lowercase() }
+    }
+    var menu by remember { mutableStateOf<String?>(null) }
     Column {
         Header("Folders")
         if (folders.isEmpty()) Empty("No folders with videos yet")
         else LazyColumn(Modifier.fillMaxSize()) {
-            items(folders) { (name, list) ->
+            items(folders) { (dir, list) ->
+                val name = list.first().folder
                 Row(
-                    Modifier.fillMaxWidth().clickable { open(Screen.Folder(name)) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().clickable { open(Screen.Folder(dir, name)) }
+                        .padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
@@ -560,7 +675,29 @@ fun FoldersScreen(videos: List<MediaItem>, open: (Screen) -> Unit) {
                             fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Icon(Icons.Default.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Box {
+                        IconButton(onClick = { menu = dir }) { Icon(Icons.Default.MoreVert, "Folder options") }
+                        DropdownMenu(expanded = menu == dir, onDismissRequest = { menu = null }) {
+                            DropdownMenuItem(
+                                text = { Text("Play all") },
+                                leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                                onClick = {
+                                    menu = null
+                                    playItems(ctx, list, 0)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delete folder", color = MaterialTheme.colorScheme.error) },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Delete, null, tint = MaterialTheme.colorScheme.error)
+                                },
+                                onClick = {
+                                    menu = null
+                                    onDelete(list)
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -568,7 +705,12 @@ fun FoldersScreen(videos: List<MediaItem>, open: (Screen) -> Unit) {
 }
 
 @Composable
-fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMenu: (MediaItem) -> Unit) {
+fun PlaylistsScreen(
+    byPath: Map<String, MediaItem>,
+    open: (Screen) -> Unit,
+    onMenu: (MediaItem) -> Unit,
+    sel: Selection
+) {
     var favTab by remember { mutableStateOf(false) }
     var create by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
@@ -579,11 +721,19 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
             IconButton(onClick = { create = true }) { Icon(Icons.Default.Add, "New playlist") }
         }
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !favTab, onClick = { favTab = false }, label = { Text("Playlists") })
-            FilterChip(selected = favTab, onClick = { favTab = true }, label = { Text("Favourites") })
+            FilterChip(
+                selected = !favTab,
+                onClick = { favTab = false; sel.clear() },
+                label = { Text("Playlists") }
+            )
+            FilterChip(
+                selected = favTab,
+                onClick = { favTab = true; sel.clear() },
+                label = { Text("Favourites") }
+            )
         }
         if (favTab) {
-            MediaList(Prefs.favourites().mapNotNull { byPath[it] }, onMenu)
+            MediaList(Prefs.favourites().mapNotNull { byPath[it] }, onMenu, sel)
         } else {
             val pl = Prefs.playlists()
             if (pl.isEmpty()) Empty("Tap + to create your first playlist")
@@ -639,7 +789,7 @@ fun PlaylistsScreen(byPath: Map<String, MediaItem>, open: (Screen) -> Unit, onMe
 }
 
 @Composable
-fun SearchScreen(all: List<MediaItem>, onBack: () -> Unit, onMenu: (MediaItem) -> Unit) {
+fun SearchScreen(all: List<MediaItem>, onBack: () -> Unit, onMenu: (MediaItem) -> Unit, sel: Selection) {
     var q by remember { mutableStateOf("") }
     Column {
         Header("Search", onBack)
@@ -650,7 +800,7 @@ fun SearchScreen(all: List<MediaItem>, onBack: () -> Unit, onMenu: (MediaItem) -
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
         )
         if (q.isBlank()) Empty("Type a name to search")
-        else MediaList(all.filter { it.title.contains(q.trim(), ignoreCase = true) }, onMenu)
+        else MediaList(all.filter { it.title.contains(q.trim(), ignoreCase = true) }, onMenu, sel)
     }
 }
 
@@ -831,6 +981,12 @@ fun SettingsScreen() {
         SwitchRow("Resume from last position", Prefs.resume) { Prefs.resume = it }
         SwitchRow("Background playback", Prefs.backgroundPlay) { Prefs.backgroundPlay = it }
         SwitchRow("Hardware decoding", Prefs.hwDecoding) { Prefs.hwDecoding = it }
+        SettingRow(
+            "Audio output",
+            listOf("Default", "OpenSL ES", "AAudio")[Prefs.audioOut.coerceIn(0, 2)]
+        ) {
+            Prefs.audioOut = (Prefs.audioOut + 1) % 3
+        }
         SettingRow("Double-tap skip", "${Prefs.seekSeconds}s") {
             Prefs.seekSeconds = when (Prefs.seekSeconds) { 5 -> 10; 10 -> 15; 15 -> 30; else -> 5 }
         }
